@@ -36,12 +36,13 @@ async function updateAccountLinks() {
   let label = 'Войти', destination = 'account.html';
   try {
     const response = await fetch('/api/auth/me', {cache: 'no-store'});
+    if (!response.ok && response.status !== 401) return;
     if (response.ok) {
       const user = await response.json();
       label = 'Личный кабинет';
       if (user.role === 'admin' && !user.must_change_password) destination = 'admin.html';
     }
-  } catch (error) { /* Keep the login link available if the API is unreachable. */ }
+  } catch (error) { return; /* A temporary network error does not imply logout. */ }
   for (const link of links) {
     (link.querySelector('[data-account-label]') || link).textContent = label;
     link.setAttribute('href', destination);

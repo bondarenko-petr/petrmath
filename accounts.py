@@ -16,7 +16,8 @@ from database import ROOT
 
 router = APIRouter(prefix='/api/auth', tags=['Account'])
 COOKIE = 'krug_pi_session'
-TTL = 7 * 24 * 3600
+from session_state import IDLE_TTL, ABSOLUTE_TTL, read as read_session, renew as renew_session, create as create_session, denied
+TTL = IDLE_TTL
 attempts = OrderedDict()
 lock = Lock()
 
@@ -53,6 +54,8 @@ def database():
         for name in ('parent_name','parent_phone'):
             if name not in profile_columns:connection.execute(f"ALTER TABLE student_profiles ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
         connection.execute('CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL)')
+        from session_state import ensure_sqlite
+        ensure_sqlite(connection)
         connection.execute('CREATE TABLE IF NOT EXISTS lesson_series (id INTEGER PRIMARY KEY, timezone TEXT NOT NULL, created_at INTEGER NOT NULL)')
         connection.execute("CREATE TABLE IF NOT EXISTS lessons (id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES users(id), series_id INTEGER REFERENCES lesson_series(id), starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, duration_minutes INTEGER NOT NULL, price_kopecks INTEGER NOT NULL, topic TEXT NOT NULL DEFAULT '', meeting_url TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'scheduled', created_at INTEGER NOT NULL)")
         connection.execute('CREATE TABLE IF NOT EXISTS lesson_boards (lesson_id INTEGER PRIMARY KEY REFERENCES lessons(id) ON DELETE CASCADE, room_id TEXT NOT NULL UNIQUE)')
@@ -137,8 +140,9 @@ def session(cursor, placeholder, user_id, request, response):
     cursor.execute(f'DELETE FROM sessions WHERE expires_at < {placeholder}', (int(time.time()),))
     cursor.execute(f'INSERT INTO sessions (token_hash,user_id,expires_at) VALUES ({placeholder},{placeholder},{placeholder})',
                    (hashlib.sha256(token.encode()).hexdigest(), user_id, int(time.time()) + TTL))
+    create_session(cursor, placeholder, hashlib.sha256(token.encode()).hexdigest(), int(time.time()))
     response.set_cookie(COOKIE, token, max_age=TTL, httponly=True, samesite='lax',
-                        secure=os.environ.get('COOKIE_SECURE', 'false').lower() == 'true')
+                        secure=os.environ.get('COOKIE_SECURE', 'true').lower() == 'true')
     response.headers['Cache-Control'] = 'no-store'
 
 
@@ -165,13 +169,14 @@ def login(data: Credentials, request: Request, response: Response):
 def profile(request: Request, response: Response):
     token = request.cookies.get(COOKIE)
     if not token:
-        raise HTTPException(401, 'Войдите в аккаунт')
+        denied('missing_cookie')
     with database() as (cursor, p):
+        read_session(cursor, p, hashlib.sha256(token.encode()).hexdigest())
         cursor.execute(f"SELECT u.id,u.name,u.email,u.username,u.role,u.must_change_password,COALESCE(sp.phone,'') AS phone,COALESCE(sp.parent_name,'') AS parent_name,COALESCE(sp.parent_phone,'') AS parent_phone,sp.timezone FROM users u LEFT JOIN student_profiles sp ON sp.user_id=u.id JOIN sessions s ON u.id=s.user_id WHERE s.token_hash={p} AND s.expires_at>{p} AND u.is_active=1",
                        (hashlib.sha256(token.encode()).hexdigest(), int(time.time())))
         user = cursor.fetchone()
     if not user:
-        raise HTTPException(401, 'Сессия истекла. Войдите снова.')
+        denied('account_unavailable')
     response.headers['Cache-Control'] = 'no-store'
     result=dict(user)
     result['effective_timezone']=result['timezone'] or os.environ.get('LESSON_TIMEZONE','Europe/Moscow')
@@ -261,3 +266,89 @@ def edit_own_student_profile(data:StudentProfileEdit,request:Request,response:Re
         raise HTTPException(409,'Этот email уже используется другим аккаунтом')
     response.headers['Cache-Control']='no-store'
     return {'status':'updated'}
+
+
+class SessionActivity(BaseModel):
+    expected_user_id: int | None = Field(default=None, gt=0)
+    active: bool = False
+    lesson_id: int | None = Field(default=None, gt=0)
+    in_call: bool = False
+    prepare: bool = False
+
+
+def session_result(state, user):
+    return {'user_id': user['id'], 'username': user['username'],
+            'expires_at': state['expires_at'], 'absolute_expires_at': state['absolute_expires_at'],
+            'server_time': int(time.time())}
+
+
+@router.get('/session')
+def session_status(request: Request, response: Response):
+    user = profile(request, response)
+    with database() as (cursor, p):
+        state = read_session(cursor, p, hashlib.sha256(request.cookies[COOKIE].encode()).hexdigest())
+    return session_result(state, user)
+
+
+@router.post('/session/activity')
+def session_activity(data: SessionActivity, request: Request, response: Response):
+    guard(request)
+    user = profile(request, response)
+    if data.expected_user_id is not None and data.expected_user_id != user['id']:
+        denied('account_changed')
+    now = int(time.time())
+    active = data.active
+    ends_at = None
+    if data.lesson_id is not None:
+        from lessons import get_lesson
+        with database() as (cursor, p):
+            lesson = get_lesson(cursor, p, data.lesson_id)
+        if user['role'] != 'admin' and lesson['student_id'] != user['id']:
+            raise HTTPException(404, 'Занятие не найдено')
+        if data.prepare and user['must_change_password']:
+            raise HTTPException(403, 'Сначала смените временный пароль')
+        if lesson['status'] == 'scheduled':
+            ends_at = lesson['ends_at']
+            if data.in_call and lesson['starts_at']-1800 <= now < lesson['ends_at']:
+                active = True
+    token_hash = hashlib.sha256(request.cookies[COOKIE].encode()).hexdigest()
+    with database() as (cursor, p):
+        state = read_session(cursor, p, token_hash)
+        if data.prepare and state['absolute_expires_at'] < max(now+900, (ends_at or now)+900):
+            raise HTTPException(409, 'Перед уроком подтвердите вход, чтобы сессия не закончилась во время занятия.',
+                                headers={'X-Session-Reason': 'reauth_required'})
+        state, _ = renew_session(cursor, p, token_hash, active or data.prepare)
+    # Refresh the browser deadline too; use the remaining server lifetime, not a fresh full TTL.
+    response.set_cookie(COOKIE, request.cookies[COOKIE], max_age=max(0,state['expires_at']-int(time.time())),
+                        httponly=True, secure=os.environ.get('COOKIE_SECURE','true').lower()=='true',
+                        samesite='lax', path='/')
+    return session_result(state,user)
+
+
+class Reauthentication(Credentials):
+    expected_user_id: int = Field(gt=0)
+
+
+@router.post('/session/reauthenticate')
+def reauthenticate(data: Reauthentication, request: Request, response: Response):
+    guard(request)
+    throttle(request)
+    with database() as (cursor, p):
+        cursor.execute(f'SELECT id,password_hash,is_active FROM users WHERE username={p}', (data.username,))
+        user = cursor.fetchone()
+        valid = verify(data.password, user['password_hash'] if user else DUMMY_HASH)
+        if not valid or not user or not user['is_active'] or user['id'] != data.expected_user_id:
+            raise HTTPException(401,'Подтвердите вход в тот же аккаунт: проверьте логин и пароль.')
+        session(cursor,p,user['id'],request,response)
+    return {'status':'authenticated'}
+
+
+@router.post('/logout-all')
+def logout_all(request: Request, response: Response):
+    guard(request)
+    user = profile(request, response)
+    with database() as (cursor,p):
+        cursor.execute(f'DELETE FROM sessions WHERE user_id={p}',(user['id'],))
+    response.delete_cookie(COOKIE,path='/')
+    response.headers['Cache-Control']='no-store'
+    return {'status':'logged_out'}

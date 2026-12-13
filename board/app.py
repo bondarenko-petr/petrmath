@@ -29,7 +29,7 @@ MAX_FRAME=1024*1024
 MESSAGES_PER_SECOND = 40
 MESSAGE_BURST = 120
 LOG=logging.getLogger('uvicorn.error')
-BUILD='lesson-pdf-import-1'
+BUILD='session-renewal-1'
 
 
 def encode(value):return json.dumps(value,ensure_ascii=False,separators=(',',':'),allow_nan=False)
@@ -503,7 +503,7 @@ def create_app(data_dir=None,origin=None,static_dir=None,trusted_proxy='127.0.0.
                         try:
                             await auth(socket, room_id, write=True)
                         except HTTPException as error:
-                            await socket.send_text(encode({'type': 'error', 'message': error.detail}))
+                            await socket.send_text(encode({'type': 'error', 'message': error.detail, 'code': 'session_expired' if error.status_code == 401 else 'access_denied'}))
                             close_code=1008;close_reason='lesson_access';await socket.close(code=1008)
                             break
                     incoming=elements(message.get('elements'));seq=message.get('seq')
@@ -558,7 +558,13 @@ def create_app(data_dir=None,origin=None,static_dir=None,trusted_proxy='127.0.0.
     @app.get('/')
     @app.get('/room/{room_id}')
     async def index(request:Request,room_id:str|None=None):
-        await auth(request, room_id)
+        try:
+            await auth(request, room_id)
+        except HTTPException as error:
+            if error.status_code != 401 or lesson_access is None:
+                raise
+            # Only the public editor shell is returned; scenes, files and sockets stay protected.
+            return FileResponse(static/'index.html',headers={'Cache-Control':'no-store'})
         if room_id:store.room(room_id)
         return FileResponse(static/'index.html',headers={'Cache-Control':'no-store'})
     app.mount('/assets',StaticFiles(directory=static/'assets',check_dir=False),name='assets')

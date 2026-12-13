@@ -12,7 +12,7 @@ import {GEOMETRY,geometryBounds} from './geometry.mjs';
 import {DEFAULT_GRID_RANGE, GridControls, gridDimensions, renderGridFile} from './coordinate-grid.jsx';
 const PdfImport=lazy(()=>import('./pdf-import.jsx').then(module=>({default:module.PdfImport})));
 const isPdf=file=>file.type==='application/pdf'||/\.pdf$/i.test(file.name);
-const BUILD='lesson-pdf-import-1';
+const BUILD='session-renewal-1';
 const DIAGNOSTICS_KEY = 'prosto5-board-connection-events';
 const DIAGNOSTICS_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 function recentDiagnostics(events) {
@@ -110,11 +110,14 @@ function BoardCall({lessonId, phone, onExitLesson}) {
    } catch { /* Existing calls can recover from temporary network failures. */ }
   }
   void refresh();
+  const restored = () => {entered.current=false;void refresh();};
+  window.addEventListener('session-restored',restored);
   const timer = setInterval(refresh, 10000);
   window.addEventListener('focus', refresh);
   return () => {
    controller.abort();
    clearInterval(timer);
+   window.removeEventListener('session-restored',restored);
    window.removeEventListener('focus', refresh);
   };
  }, [lessonId]);
@@ -381,7 +384,7 @@ function App(){
   });
   const selectedStroke = elements.find(element => isSelectedStroke(element, appState));
   setStrokeWidth(selectedStroke?.strokeWidth ?? appState.currentItemStrokeWidth);const m=model.current;if(!m.api||!m.ready||m.applying)return;const hasChanges=m.api.getSceneElementsIncludingDeleted().some(e=>m.sent.get(e.id)!==stamp(e))||m.api.getAppState().viewBackgroundColor!==m.lastBackground;if(hasChanges){m.failed=false;markDirty(true);schedule()}}
- useEffect(()=>{if(!api||!roomId)return;const m=model.current;m.api=api;let stopped=false,retry=null,queue=Promise.resolve();
+ useEffect(()=>{if(!api||!roomId)return;const m=model.current;m.api=api;let stopped=false,authPaused=false,retry=null,queue=Promise.resolve();
   async function receive(message){if(stopped)return;
    const initialStarted = message.initial ? performance.now() : null;
    if (message.type === 'teacher_pen') {
@@ -394,6 +397,7 @@ function App(){
    }
    if(message.type==='sheets'){setSheets(message.sheets);return;}
    if(message.type==='error'){
+    if(message.code==='session_expired')window.dispatchEvent(new Event('session-auth-required'));
     diagnostic('server_error',{code:message.code});
     m.failed=true;
     if(message.code==='sheet_capacity')setUsage(100);
@@ -433,6 +437,7 @@ function App(){
     if ([message.lessonStartsAt, message.lessonEndsAt, message.serverTime].every(Number.isFinite)) {
      setSchedule({start:message.lessonStartsAt,end:message.lessonEndsAt,server:message.serverTime,received:performance.now()});
     }
+    window.dispatchEvent(new CustomEvent('board-session-context',{detail:{lessonId:message.lessonId}}));
     setAccess({canEdit:m.canEdit, canAttachPdf:!!message.canAttachPdf, lessonId:message.lessonId, role:message.role});
    }
    if(message.initial && Array.isArray(message.sheets))setSheets(message.sheets);
@@ -450,7 +455,7 @@ function App(){
    if(unsent){markDirty(true);schedule()}else if(!m.pending.size){markDirty(false);setStatus(replaced ? 'Лист очищен' : 'Сохранено на сервере')}
   }
   function connect(){
-   if(stopped)return;
+   if(stopped||authPaused)return;
    const ws=new WebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}${boardBase}/ws/${roomId}`);
    m.ws=ws;
    let connection = null;
@@ -473,7 +478,7 @@ function App(){
     }).catch(error=>{diagnostic('receive_error',{connection,name:error.name});m.failed=true;setStatus('Не удалось загрузить данные доски. '+error.message)});
    };
    ws.onclose=event=>{
-    if(stopped)return;
+    if(stopped||authPaused||m.ws!==ws)return;
     const now=performance.now();
     const elapsed=timestamp=>timestamp==null ? null : Math.round(now-timestamp);
     diagnostic('disconnected',{
@@ -494,9 +499,14 @@ function App(){
    };
    ws.onerror=()=>{diagnostic('socket_error',{online:navigator.onLine});setStatus('Не удалось подключиться к общей доске. Проверьте пароль и соединение.')};
   }
+  const paused=()=>{authPaused=true;clearTimeout(retry);m.ready=false;setReady(false);setConnected(false);m.ws?.close();window.dispatchEvent(new Event('board-exit'));};
+  window.addEventListener('session-expired',paused);
+  const restored=()=>{if(stopped)return;authPaused=false;clearTimeout(retry);const previous=m.ws;m.ws=null;previous?.close();connect();};
+  window.addEventListener('session-restored',restored);
+  const backup=()=>downloadSheetCopy();window.addEventListener('session-backup',backup);
   connect();const heartbeat=setInterval(()=>{if(m.ws?.readyState===1){m.ws.send('{"type":"ping"}');void sendDisconnects()}},25000);
   const unload=e=>{if(!m.leavingWithBackup&&(m.dirty||m.pending.size)){e.preventDefault();e.returnValue=''}};addEventListener('beforeunload',unload);
-  return()=>{stopped=true;clearTimeout(retry);clearTimeout(m.timer);clearInterval(heartbeat);removeEventListener('beforeunload',unload);m.ws?.close()};
+  return()=>{window.removeEventListener('session-expired',paused);window.removeEventListener('session-restored',restored);window.removeEventListener('session-backup',backup);stopped=true;clearTimeout(retry);clearTimeout(m.timer);clearInterval(heartbeat);removeEventListener('beforeunload',unload);m.ws?.close()};
  },[api]);
  function pointer({pointer}){const m=model.current;if(!m.ready||m.ws?.readyState!==1||Date.now()-m.pointerAt<100)return;m.pointerAt=Date.now();m.ws.send(JSON.stringify({type:'pointer',x:pointer.x,y:pointer.y}))}
  function insertGeometry(spec) {

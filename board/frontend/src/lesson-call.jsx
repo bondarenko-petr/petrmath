@@ -50,6 +50,11 @@ export default function LessonCall({lessonId, onClose, phone = false, onExitLess
  const [audioBlocked, setAudioBlocked] = useState(false);
 
  useEffect(() => {
+  window.dispatchEvent(new CustomEvent('board-call-state',{detail:Boolean(room && peer)}));
+  return () => window.dispatchEvent(new CustomEvent('board-call-state',{detail:false}));
+ },[room,peer]);
+
+ useEffect(() => {
   let closed = false;
   const connectionDevice = crypto.randomUUID();
   operation.current = false;

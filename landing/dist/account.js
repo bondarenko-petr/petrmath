@@ -2,7 +2,8 @@ const form=document.querySelector('#auth-form'), status=document.querySelector('
 let currentUser=null,profileScrollY=0,returnToProfile=false,profileNavigationOpened=false;
 const profileDialog=document.querySelector('#profile-dialog');
 async function api(path,data){
- const response=await fetch('/api/auth/'+path,data?{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'KrugPi'},body:JSON.stringify(data)}:{});
+ const execute=()=>fetch('/api/auth/'+path,data?{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'KrugPi'},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)}:{signal:AbortSignal.timeout(15000)});
+ const response=await (data&&window.Prosto5Session ? window.Prosto5Session.withLock(execute) : execute());
  const result=await response.json();
  if(!response.ok){const error=new Error(typeof result.detail==='string'?result.detail:'Проверьте заполнение полей.');error.status=response.status;throw error;}return result;
 }
@@ -26,15 +27,24 @@ async function loadProfile(){
  document.querySelector('#open-profile').hidden=false;document.querySelector('#admin-link').hidden=true;document.querySelectorAll('.student-content').forEach(e=>e.hidden=currentUser.role==='admin');if(currentUser.role==='student'){window.mountStudentNavigation('calendar');if(new URLSearchParams(location.search).get('profile')==='1'&&!profileNavigationOpened){profileNavigationOpened=true;document.querySelector('#open-profile').click()}}
  if(currentUser.role==='admin'){window.mountAdminNavigation('profile');if(!profileNavigationOpened){profileNavigationOpened=true;document.querySelector('#open-profile').click()}}
 }
-form.addEventListener('submit',async event=>{event.preventDefault();const button=document.querySelector('#submit');button.disabled=true;status.textContent='Входим…';try{await api('login',{username:form.elements.username.value,password:form.elements.password.value});form.reset();history.replaceState(null,'','account.html');await loadProfile();}catch(error){status.textContent=error.message;}finally{button.disabled=false;}});
+form.addEventListener('submit',async event=>{event.preventDefault();const button=document.querySelector('#submit');button.disabled=true;status.textContent='Входим…';try{await api('login',{username:form.elements.username.value,password:form.elements.password.value});form.reset();history.replaceState(null,'','account.html');await loadProfile();window.Prosto5Session?.signedIn();}catch(error){status.textContent=error.message;}finally{button.disabled=false;}});
 document.querySelector('#password-form').addEventListener('submit',async event=>{
  event.preventDefault();const next=document.querySelector('#new-password').value;if(next!==document.querySelector('#repeat-password').value){status.textContent='Пароли не совпадают.';return;}
  const button=document.querySelector('#save-password');button.disabled=true;
  try{await api('change-password',{current_password:document.querySelector('#current-password').value,new_password:next});event.target.reset();await loadProfile();status.textContent='Пароль изменён.';reopenProfileAfterPassword('Пароль изменён.');}catch(error){status.textContent=error.message;}finally{button.disabled=false;}
 });
 document.querySelector('#open-password').onclick=passwordPanel;document.querySelector('#cancel-password').onclick=()=>loadProfile().then(()=>reopenProfileAfterPassword()).catch(error=>status.textContent=error.message);
-document.querySelector('#logout').onclick=async()=>{try{await api('logout',{});if(currentUser?.role==='admin'){location.replace('account.html');return}currentUser=null;returnToProfile=false;if(profileDialog.open)profileDialog.close();clearStudentDashboard();document.querySelector('#profile-panel').hidden=true;document.querySelector('#password-panel').hidden=true;document.querySelector('#auth-panel').hidden=false;document.querySelector('main').classList.remove('profile-view');status.textContent='Вы вышли из аккаунта.';}catch(error){status.textContent=error.message;}};
-loadProfile().catch(error=>{if(error.status!==401)status.textContent='Не удалось загрузить профиль. Проверьте подключение и миграцию базы.';});
+document.querySelector('#logout').onclick=async()=>{try{await api('logout',{});window.Prosto5Session?.stop();if(currentUser?.role==='admin'){location.replace('account.html');return}currentUser=null;returnToProfile=false;if(profileDialog.open)profileDialog.close();clearStudentDashboard();document.querySelector('#profile-panel').hidden=true;document.querySelector('#password-panel').hidden=true;document.querySelector('#auth-panel').hidden=false;document.querySelector('main').classList.remove('profile-view');status.textContent='Вы вышли из аккаунта.';}catch(error){status.textContent=error.message;}};
+function loadInitialProfile(){loadProfile().then(()=>{form.hidden=false;}).catch(error=>{
+ form.hidden=error.status!==401;
+ if(error.status!==401){status.textContent='Не удалось загрузить профиль. Вход не сброшен. ';const retry=document.createElement('button');retry.type='button';retry.textContent='Повторить';retry.onclick=loadInitialProfile;status.append(retry);}
+ });}
+loadInitialProfile();
+window.addEventListener('session-restored',loadInitialProfile);
+document.querySelector('#logout-all').onclick=async()=>{
+ if(!confirm('Выйти из аккаунта на всех устройствах?'))return;
+ try{await api('logout-all',{});window.Prosto5Session?.stop();location.replace('account.html');}catch(error){status.textContent=error.message;}
+};
 
 document.querySelector('#password-logout').onclick=()=>document.querySelector('#logout').onclick();
 

@@ -29,8 +29,10 @@
     }
    }
    button.onclick = async () => {
-    const tab=window.open('about:blank','_blank'); if(tab) tab.opener=null; button.disabled=true;
+    let tab=null;button.disabled=true;
     try {
+     await window.Prosto5Session?.ensureLesson(lesson.id);
+     tab=window.open('about:blank','_blank');if(tab)tab.opener=null;
      const response=await fetch('/api/lessons/'+lesson.id+'/board',{method:'POST',headers:{'X-Requested-With':'KrugPi'}});
      const data=await response.json(); if(!response.ok) throw Error(data.detail || 'Не удалось открыть доску');
      (tab || window).location.assign(data.url);
