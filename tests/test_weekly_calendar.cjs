@@ -197,3 +197,20 @@ test('student calendar keeps at least four hours and clamps at midnight',()=>{
  const early=windowFor('00:15','01:00');assert.equal(early.startMinute,0);assert.equal(early.endMinute,240);
  const late=windowFor('23:00','23:45');assert.equal(late.startMinute,1200);assert.equal(late.endMinute,1440);
 });
+
+test('every hourly boundary aligns with its time label and slot in cropped and full calendars',()=>{
+ for(const startMinute of [0,495,735]){
+  const {root,dispose}=renderedCalendar('2099-01-05','Europe/Berlin',{startMinute,endMinute:1440});
+  const week=root.children[0],axis=week.children.find(n=>n.className==='time-axis');
+  const days=week.children.filter(n=>n.className.split(' ').includes('time-day'));
+  for(const day of days){
+   const hours=day.children.filter(n=>n.className==='time-grid-line is-hour');
+   assert.equal(hours.length,24-Math.ceil(startMinute/60));
+   for(const label of axis.children.filter(n=>n.textContent.endsWith(':00'))){
+    assert.ok(hours.some(n=>n.style.top===label.style.top),label.textContent);
+    assert.ok(day.children.some(n=>n.className==='time-slot'&&n.style.top===label.style.top));
+   }
+  }
+  dispose();
+ }
+});

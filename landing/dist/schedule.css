@@ -51,3 +51,9 @@
 .schedule-main .calendar-event.no_show_paid,.schedule-main .calendar-event.no_show_free{background:#fff0da;border-color:#bf790c;border-left-color:#bf790c;color:#663e00}
 .calendar-legend>.no-show:before{background:#bf790c}
 .lesson-card.no_show_paid,.lesson-card.no_show_free{border-color:#bf790c}
+
+/* Explicit wall-clock boundaries stay aligned with labels and lesson slots. */
+.time-day{background-image:none}
+.time-grid-line{position:absolute;left:0;right:0;height:0;border-top:1px solid #eee8f5;pointer-events:none}
+.time-grid-line.is-half-hour{border-top-color:#ddd2eb}
+.time-grid-line.is-hour{border-top:2px solid #b5a0ce}
