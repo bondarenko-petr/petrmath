@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run as petrmath. No DB migrations, data deletion or root shell execution.
+# Run as petrmath. No DB migrations or application-data deletion; old venvs may be pruned.
 set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
@@ -11,6 +11,17 @@ TARGET=$1
 [[ $(id -un) == petrmath ]] || { echo 'Run as petrmath' >&2; exit 64; }
 exec 9>/srv/petrmath/deploy.lock
 flock -n 9 || { echo 'Another deployment is running' >&2; exit 75; }
+retain_envs() {
+    local helper=/usr/local/libexec/petrmath-venvs
+    if [[ ! -f "$helper" ]]; then
+        echo 'WARNING: venv retention helper is not installed; no environments removed.' >&2
+        return 0
+    fi
+    # Cleanup failure never rolls back a successfully verified deployment.
+    if ! /usr/bin/python3 "$helper" --record "$TARGET" --previous "$OLD" --apply --lock-fd 9; then
+        echo 'WARNING: venv retention was skipped/refused; application remains deployed.' >&2
+    fi
+}
 cd "$APP"
 [[ $(git remote get-url origin) == https://github.com/bondarenko-petr/petrmath.git ]] || { echo 'Unexpected Git remote' >&2; exit 1; }
 [[ -z $(git status --porcelain --untracked-files=normal) ]] || { echo 'Server checkout contains local changes; resolve manually' >&2; exit 1; }
@@ -139,3 +150,4 @@ PY
 curl --fail --silent --show-error --retry 3 --retry-delay 2 https://prosto5.ru/api/health >/dev/null
 trap - ERR HUP INT TERM
 echo "Deployed $TARGET (previous $OLD). DB, .env and data files preserved."
+retain_envs

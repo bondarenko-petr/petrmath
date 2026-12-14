@@ -1,0 +1,4 @@
+# Keep the active venv and two successful predecessors; wait if a deployment is running.
+SHELL=/bin/sh
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+*/15 * * * * root /usr/bin/python3 /usr/local/libexec/petrmath-venvs --apply --scheduled 2>&1 | /usr/bin/logger -t petrmath-venvs

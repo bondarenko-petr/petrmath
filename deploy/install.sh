@@ -11,10 +11,12 @@ KEY=$(cat "$KEY_FILE")
 SOURCE=$(cd -- "$(dirname -- "$0")" && pwd)
 [[ -d /srv/petrmath/app/.git && -f /srv/petrmath/app/.env ]] || { echo 'Existing application installation required' >&2; exit 1; }
 apt-get update
-apt-get install -y sudo util-linux curl python3-venv openssh-client
+apt-get install -y sudo util-linux curl python3-venv openssh-client cron
 id prosto5-deploy >/dev/null 2>&1 || adduser --system --group --home /var/lib/prosto5-deploy --shell /bin/bash prosto5-deploy
 install -d -m 755 /usr/local/libexec /etc/petrmath-deploy/migrations
 install -o root -g root -m 755 "$SOURCE/deploy.sh" /usr/local/libexec/petrmath-deploy
+install -o root -g root -m 755 "$SOURCE/cleanup-venvs.py" /usr/local/libexec/petrmath-venvs
+install -o root -g root -m 644 "$SOURCE/petrmath-venvs.cron" /etc/cron.d/petrmath-venvs
 install -o root -g root -m 755 "$SOURCE/ssh-entry.sh" /usr/local/libexec/petrmath-deploy-entry
 TMP=$(mktemp)
 trap 'rm -f "$TMP"' EXIT

@@ -148,3 +148,28 @@ exit 0
         result = self.run_worker(sha)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.app / 'version.txt').read_text(), 'local change')
+
+    def retention_helper(self, fail=False):
+        import sys
+        helper = self.root / 'retention.py'
+        helper.write_text('import pathlib,sys\npathlib.Path('+repr(str(self.root/'retention-called'))+').write_text(" ".join(sys.argv[1:]))\nsys.exit('+str(int(fail))+')\n')
+        self.worker.write_text(self.worker.read_text().replace('/usr/local/libexec/petrmath-venvs',str(helper)).replace('/usr/bin/python3 "$helper"', '"'+sys.executable+'" "$helper"'))
+
+    def test_retention_runs_after_success_with_verified_commits(self):
+        self.retention_helper();sha=self.target();result=self.run_worker(sha)
+        self.assertEqual(result.returncode,0,result.stderr)
+        recorded=(self.root/'retention-called').read_text()
+        self.assertIn('--record '+sha,recorded)
+        self.assertIn('--previous '+self.old,recorded)
+        self.assertIn('--lock-fd 9',recorded)
+
+    def test_failed_deploy_never_calls_retention(self):
+        self.retention_helper();sha=self.target();(self.root/'fail-new').touch()
+        self.assertNotEqual(self.run_worker(sha).returncode,0)
+        self.assertFalse((self.root/'retention-called').exists())
+
+    def test_cleanup_failure_does_not_roll_back_healthy_deploy(self):
+        self.retention_helper(fail=True);sha=self.target();result=self.run_worker(sha)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.git('-C',str(self.app),'rev-parse','HEAD'),sha)
+        self.assertIn('retention was skipped/refused',result.stderr)
